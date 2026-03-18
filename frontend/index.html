@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NLP Insights Pipeline</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f1117;
+      color: #e2e8f0;
+      min-height: 100vh;
+      padding: 2rem;
+    }
+
+    header {
+      text-align: center;
+      margin-bottom: 2.5rem;
+    }
+    header h1 {
+      font-size: 1.9rem;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+    }
+    header p {
+      color: #94a3b8;
+      margin-top: 0.4rem;
+      font-size: 0.95rem;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 1.5rem;
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+
+    .card {
+      background: #1e2130;
+      border: 1px solid #2d3348;
+      border-radius: 12px;
+      padding: 1.5rem;
+    }
+    .card h2 {
+      font-size: 1rem;
+      font-weight: 600;
+      color: #93c5fd;
+      margin-bottom: 1rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .stat-row {
+      display: flex;
+      gap: 1.5rem;
+      margin-bottom: 1rem;
+      flex-wrap: wrap;
+    }
+    .stat {
+      flex: 1;
+      min-width: 100px;
+      background: #262b40;
+      border-radius: 8px;
+      padding: 0.8rem 1rem;
+    }
+    .stat-label { font-size: 0.75rem; color: #94a3b8; }
+    .stat-value { font-size: 1.5rem; font-weight: 700; margin-top: 0.2rem; }
+
+    canvas { max-height: 260px; }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.88rem;
+    }
+    th, td {
+      padding: 0.5rem 0.75rem;
+      text-align: left;
+      border-bottom: 1px solid #2d3348;
+    }
+    th { color: #94a3b8; font-weight: 600; }
+    tr:last-child td { border-bottom: none; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+    .badge-ok  { background: #14532d; color: #86efac; }
+    .badge-err { background: #7f1d1d; color: #fca5a5; }
+
+    #status {
+      text-align: center;
+      color: #94a3b8;
+      font-size: 0.85rem;
+      margin-top: 2rem;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>NLP Insights Pipeline</h1>
+  <p>Live sentiment analytics — powered by DistilBERT &amp; spaCy</p>
+</header>
+
+<div class="grid">
+
+  <!-- Summary card -->
+  <div class="card" style="grid-column: 1 / -1;">
+    <h2>Sentiment Summary</h2>
+    <div class="stat-row" id="stat-row"></div>
+    <canvas id="summaryChart"></canvas>
+  </div>
+
+  <!-- Trends card -->
+  <div class="card" style="grid-column: 1 / -1;">
+    <h2>Sentiment Trends Over Time</h2>
+    <canvas id="trendsChart"></canvas>
+  </div>
+
+  <!-- Keywords card -->
+  <div class="card">
+    <h2>Top Keywords</h2>
+    <table id="keywordsTable">
+      <thead><tr><th>#</th><th>Keyword</th><th>Frequency</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <!-- Quality card -->
+  <div class="card">
+    <h2>Data Quality</h2>
+    <p id="quality-ts" style="font-size:0.78rem;color:#94a3b8;margin-bottom:0.8rem;"></p>
+    <table id="qualityTable">
+      <thead><tr><th>Check</th><th>Flagged</th><th>Status</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+</div>
+
+<p id="status">Loading data…</p>
+
+<script>
+  const API = "http://localhost:5001/report";
+
+  const COLORS = {
+    POSITIVE: { bar: "rgba(74,222,128,0.85)",  line: "rgba(74,222,128,1)"  },
+    NEGATIVE: { bar: "rgba(248,113,113,0.85)", line: "rgba(248,113,113,1)" },
+    NEUTRAL:  { bar: "rgba(148,163,184,0.85)", line: "rgba(148,163,184,1)" },
+  };
+  const fallbackColor = "rgba(139,92,246,0.85)";
+
+  // ── helpers ──────────────────────────────────────────────────────────────
+
+  async function fetchJSON(path) {
+    const res = await fetch(API + path);
+    if (!res.ok) throw new Error(`${path} → ${res.status}`);
+    return res.json();
+  }
+
+  function makeChart(id, config) {
+    const ctx = document.getElementById(id).getContext("2d");
+    return new Chart(ctx, config);
+  }
+
+  // ── summary ──────────────────────────────────────────────────────────────
+
+  async function loadSummary() {
+    const data = await fetchJSON("/summary");
+    const labels = Object.keys(data.breakdown);
+    const counts  = labels.map(l => data.breakdown[l].count);
+    const pcts    = labels.map(l => data.breakdown[l].percentage);
+
+    // stat pills
+    const row = document.getElementById("stat-row");
+    row.innerHTML = `
+      <div class="stat">
+        <div class="stat-label">Total Records</div>
+        <div class="stat-value">${data.total.toLocaleString()}</div>
+      </div>
+      ${labels.map(l => `
+        <div class="stat">
+          <div class="stat-label">${l}</div>
+          <div class="stat-value" style="color:${(COLORS[l]||{line:fallbackColor}).line}">
+            ${data.breakdown[l].percentage}%
+          </div>
+        </div>`).join("")}
+    `;
+
+    makeChart("summaryChart", {
+      type: "bar",
+      data: {
+        labels,
+        datasets: [{
+          label: "Records",
+          data: counts,
+          backgroundColor: labels.map(l => (COLORS[l] || { bar: fallbackColor }).bar),
+          borderRadius: 6,
+        }],
+      },
+      options: {
+        responsive: true,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { color: "#94a3b8" }, grid: { color: "#2d3348" } },
+          y: { ticks: { color: "#94a3b8" }, grid: { color: "#2d3348" } },
+        },
+      },
+    });
+  }
+
+  // ── trends ───────────────────────────────────────────────────────────────
+
+  async function loadTrends() {
+    const data = await fetchJSON("/trends");
+    const rows   = data.trends;
+    const dates  = rows.map(r => r.date);
+    const labels = [...new Set(rows.flatMap(r => Object.keys(r).filter(k => k !== "date")))];
+
+    makeChart("trendsChart", {
+      type: "line",
+      data: {
+        labels: dates,
+        datasets: labels.map(label => ({
+          label,
+          data: rows.map(r => r[label] ?? 0),
+          borderColor:     (COLORS[label] || { line: fallbackColor }).line,
+          backgroundColor: (COLORS[label] || { bar: fallbackColor }).bar,
+          tension: 0.3,
+          fill: false,
+          pointRadius: dates.length > 60 ? 0 : 3,
+        })),
+      },
+      options: {
+        responsive: true,
+        plugins: { legend: { labels: { color: "#e2e8f0" } } },
+        scales: {
+          x: { ticks: { color: "#94a3b8", maxTicksLimit: 12 }, grid: { color: "#2d3348" } },
+          y: { ticks: { color: "#94a3b8" }, grid: { color: "#2d3348" } },
+        },
+      },
+    });
+  }
+
+  // ── keywords ─────────────────────────────────────────────────────────────
+
+  async function loadKeywords() {
+    const data = await fetchJSON("/topics");
+    const tbody = document.querySelector("#keywordsTable tbody");
+    tbody.innerHTML = data.top_keywords.map((kw, i) => `
+      <tr>
+        <td style="color:#64748b">${i + 1}</td>
+        <td>${kw.keyword}</td>
+        <td>${kw.score.toLocaleString()}</td>
+      </tr>`).join("");
+  }
+
+  // ── quality ──────────────────────────────────────────────────────────────
+
+  async function loadQuality() {
+    const data = await fetchJSON("/quality");
+    document.getElementById("quality-ts").textContent =
+      "Last run: " + new Date(data.run_at).toLocaleString();
+    const tbody = document.querySelector("#qualityTable tbody");
+    tbody.innerHTML = Object.entries(data.checks).map(([name, count]) => `
+      <tr>
+        <td>${name}</td>
+        <td>${count}</td>
+        <td><span class="badge ${count === 0 ? "badge-ok" : "badge-err"}">
+          ${count === 0 ? "OK" : "Issues"}
+        </span></td>
+      </tr>`).join("");
+  }
+
+  // ── boot ─────────────────────────────────────────────────────────────────
+
+  (async () => {
+    try {
+      await Promise.all([loadSummary(), loadTrends(), loadKeywords(), loadQuality()]);
+      document.getElementById("status").textContent =
+        "Last refreshed: " + new Date().toLocaleTimeString();
+    } catch (err) {
+      document.getElementById("status").textContent = "Error: " + err.message;
+      console.error(err);
+    }
+  })();
+</script>
+</body>
+</html>

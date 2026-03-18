@@ -1,0 +1,21 @@
+# Environment
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# HuggingFace cache
+.cache/
+
+# Data
+*.csv
+*.parquet
+
+# OS
+.DS_Store
